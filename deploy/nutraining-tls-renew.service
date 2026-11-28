@@ -1,0 +1,8 @@
+[Unit]
+Description=Renew the Nutraining IP certificate
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/nutraining-certbot/bin/certbot renew --quiet --config-dir /etc/letsencrypt-nutraining --work-dir /var/lib/letsencrypt-nutraining --logs-dir /var/log/letsencrypt-nutraining --cert-name nutraining-ip

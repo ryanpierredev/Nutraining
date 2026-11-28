@@ -59,7 +59,32 @@ openssl s_client -connect 127.0.0.1:9443 </dev/null 2>/dev/null |
   openssl x509 -noout -dates -issuer -ext subjectAltName
 ```
 
-O Nginx deve servir a cadeia completa do certificado e o certificado precisa estar válido para o IP do APK. Se a emissão for gerenciada pelo Certbot, confira a renovação automática com `sudo certbot certificates` e `systemctl list-timers --all '*certbot*'`. Após corrigir o certificado, valide e recarregue o Nginx com `sudo nginx -t && sudo systemctl reload nginx`. Mantendo o mesmo endereço HTTPS, o APK instalado pode voltar a conectar sem uma nova versão.
+O Nginx deve servir a cadeia completa do certificado, e o certificado precisa estar válido para o IP do APK. O Nutraining usa a instalação dedicada em `/opt/nutraining-certbot`, com o cadastro `nutraining-ip` em `/etc/letsencrypt-nutraining`. O timer padrão `certbot.timer` usa outra pasta de configuração e não renova esse certificado.
+
+### Renovar o certificado do Nutraining
+
+Se o certificado estiver vencido, execute no EC2:
+
+```bash
+sudo /opt/nutraining-certbot/bin/certbot renew \
+  --config-dir /etc/letsencrypt-nutraining \
+  --work-dir /var/lib/letsencrypt-nutraining \
+  --logs-dir /var/log/letsencrypt-nutraining \
+  --cert-name nutraining-ip &&
+sudo nginx -t &&
+sudo systemctl reload nginx
+```
+
+Repita o teste HTTPS com `curl` acima. Mantendo o mesmo endereço, o APK instalado pode voltar a conectar sem uma nova versão.
+
+Para instalar a renovação automática dedicada, execute:
+
+```bash
+cd ~/apps/nutraining-git
+git pull --ff-only origin main && bash scripts/install-ec2-tls-renewal.sh
+```
+
+O timer verifica o certificado duas vezes por dia. Quando o Certbot renova `nutraining-ip`, o hook valida e recarrega o Nginx. O desafio webroot existente usa `/var/www/nutraining-acme` e precisa continuar acessível pela porta 80. Para conferir a última execução, use `sudo journalctl -u nutraining-tls-renew.service -n 40 --no-pager`.
 
 ## Atualizar o EC2
 
