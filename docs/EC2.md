@@ -32,6 +32,35 @@ curl --fail http://127.0.0.1:3101/health
 
 Atualizações da configuração da unidade também devem ser feitas no template pelo Git e instaladas explicitamente após revisão. O script de atualização comum reinicia a unidade existente; não reinstala o template.
 
+## Manter a API rodando no EC2
+
+Se a unidade já estiver instalada, aplique a política de reinício pelo checkout do EC2:
+
+```bash
+cd ~/apps/nutraining-git
+git pull --ff-only origin main && bash scripts/ensure-ec2-service.sh
+```
+
+O script habilita o serviço no boot e confirma que a API consegue acessar o PostgreSQL. Se o processo encerrar sozinho, o systemd tentará iniciá-lo de novo a cada 5 segundos. Se já estiver rodando, aplicar essa configuração não requer reiniciá-lo. O EC2 precisa permanecer ligado para servir o aplicativo.
+
+### Conferir a conexão pelo Android
+
+O APK usa HTTPS. Mesmo com a API local saudável, o Android recusa um certificado vencido, uma cadeia incompleta ou um certificado que não corresponda ao endereço do APK. Confira as duas conexões:
+
+```bash
+curl -fsS http://127.0.0.1:3101/health
+curl -fsS --connect-to 3.142.79.208:9443:127.0.0.1:9443 https://3.142.79.208:9443/health
+```
+
+O segundo comando testa o Nginx local preservando a verificação TLS do endereço usado no APK. Se ele falhar no certificado, confira os dados públicos do certificado servido:
+
+```bash
+openssl s_client -connect 127.0.0.1:9443 </dev/null 2>/dev/null |
+  openssl x509 -noout -dates -issuer -ext subjectAltName
+```
+
+O Nginx deve servir a cadeia completa do certificado e o certificado precisa estar válido para o IP do APK. Se a emissão for gerenciada pelo Certbot, confira a renovação automática com `sudo certbot certificates` e `systemctl list-timers --all '*certbot*'`. Após corrigir o certificado, valide e recarregue o Nginx com `sudo nginx -t && sudo systemctl reload nginx`. Mantendo o mesmo endereço HTTPS, o APK instalado pode voltar a conectar sem uma nova versão.
+
 ## Atualizar o EC2
 
 Após o merge no GitHub, dentro do checkout no servidor:

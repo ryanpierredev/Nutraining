@@ -35,6 +35,8 @@ UNIT=$(mktemp)
 trap 'rm -f "$UNIT"' EXIT
 sed -e "s|@USER@|$APP_USER|g" -e "s|@ROOT@|$ROOT|g" -e "s|@NODE@|$NODE|g" deploy/nutraining-api.service.in > "$UNIT"
 sudo -n install -m 644 "$UNIT" /etc/systemd/system/nutraining-api.service
+sudo -n install -D -m 644 deploy/nutraining-api-availability.conf \
+  /etc/systemd/system/nutraining-api.service.d/30-availability.conf
 sudo -n systemctl daemon-reload
 sudo -n systemctl enable --now nutraining-api.service
 cd api
