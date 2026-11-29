@@ -1,10 +1,11 @@
 import { router } from 'expo-router';
 import Feather from '@expo/vector-icons/Feather';
-import { Text, View } from 'react-native';
+import { Text, View, useWindowDimensions } from 'react-native';
 import { useState } from 'react';
 import { useSession } from '../../lib/session';
 import { useResource } from '../../lib/resource';
 import { dateLabel, measure, message, today } from '../../lib/api';
+import { FeatureCard } from '../../components/FeatureArtwork';
 import { ActionRow, Button, Card, Copy, Heading, Loading, Notice, Page, useTheme } from '../../components/ui';
 
 type Dashboard = { plans: { workout?: number; nutrition?: number }; completed: { workout?: number; nutrition?: number };
@@ -12,6 +13,8 @@ type Dashboard = { plans: { workout?: number; nutrition?: number }; completed: {
 export default function Home() {
   const { user, call } = useSession();
   const { s, colors } = useTheme();
+  const { width, fontScale } = useWindowDimensions();
+  const stackFeatures = Math.min(width - 40, 640) / fontScale < 278;
   const date = today();
   const { data, loading, error, reload } = useResource<Dashboard>(`app/dashboard?day=${date}`);
   const [busy, setBusy] = useState(false);
@@ -26,12 +29,17 @@ export default function Home() {
     {loading && <Loading />}<Notice>{error}</Notice>
     {!!error && <Button secondary title="Tentar novamente" onPress={() => void reload()} />}
     {data && <>
-      <Card accent><View style={s.row}><Feather name="calendar" color={colors.green} size={19} /><Heading>Rotina de hoje</Heading></View>
-        <ActionRow icon="activity" title={data.fixedPlans?.workout || 'Meus treinos'}
-          detail={data.fixedPlans?.workout ? 'Treino fixo' : (data.plans.workout ? `${data.plans.workout} ${data.plans.workout === 1 ? 'treino disponível' : 'treinos disponíveis'}` : 'Nenhum treino cadastrado')} onPress={() => router.navigate('/training?recipient=me')} />
-        <View style={s.divider}><ActionRow icon="coffee" title={data.fixedPlans?.nutrition || 'Minha alimentação'}
-          detail={data.fixedPlans?.nutrition ? 'Dieta fixa' : (data.plans.nutrition ? `${data.plans.nutrition} ${data.plans.nutrition === 1 ? 'plano disponível' : 'planos disponíveis'}` : 'Nenhum plano alimentar cadastrado')} onPress={() => router.navigate('/nutrition?recipient=me')} /></View>
-      </Card>
+      <View style={{ gap: 11 }}>
+        <View style={s.row}><Feather name="calendar" color={colors.green} size={18} /><Heading>Rotina de hoje</Heading></View>
+        <View style={{ flexDirection: stackFeatures ? 'column' : 'row', gap: 10 }}>
+          <FeatureCard feature="workout" title="Treino"
+            detail={data.fixedPlans?.workout || (data.plans.workout ? `${data.plans.workout} ${data.plans.workout === 1 ? 'treino disponível' : 'treinos disponíveis'}` : 'Nenhum treino cadastrado')}
+            onPress={() => router.navigate('/training?recipient=me')} />
+          <FeatureCard feature="nutrition" title="Dieta"
+            detail={data.fixedPlans?.nutrition || (data.plans.nutrition ? `${data.plans.nutrition} ${data.plans.nutrition === 1 ? 'plano disponível' : 'planos disponíveis'}` : 'Nenhum plano alimentar cadastrado')}
+            onPress={() => router.navigate('/nutrition?recipient=me')} />
+        </View>
+      </View>
       <Card><Heading>Atividades de hoje</Heading><View style={s.row}>
         <View style={{ flex: 1 }}><Text style={s.stat}>{data.completed.workout ?? 0}</Text><Copy>Treinos concluídos</Copy></View>
         <View style={{ flex: 1 }}><Text style={s.stat}>{data.completed.nutrition ?? 0}</Text><Copy>Refeições registradas</Copy></View>

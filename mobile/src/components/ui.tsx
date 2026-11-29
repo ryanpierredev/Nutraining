@@ -48,14 +48,19 @@ export function useTheme() {
   const mode = useSession().user?.theme === 'light' ? 'light' : 'dark';
   return { mode, ...themes[mode] } as const;
 }
-export function Page({ title, subtitle, children }: { title: string; subtitle?: string; children: ReactNode }) {
+export function Page({ title, subtitle, illustration, children }: { title: string; subtitle?: string; illustration?: ReactNode; children: ReactNode }) {
   const { s, colors } = useTheme();
   const focused = useIsFocused();
   return <KeyboardAvoidingView aria-hidden={!focused} style={{ flex: 1, backgroundColor: colors.paper, display: Platform.OS === 'web' && !focused ? 'none' : 'flex' }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
     <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.page}>
       <View style={s.container}>
         <View style={s.masthead}><View style={s.mark}><Feather name="activity" size={18} color={colors.onGreen} /></View><Text style={s.brand}>nutraining.</Text></View>
-        <View><Text accessibilityRole="header" style={s.title}>{title}</Text>{!!subtitle && <Text style={s.subtitle}>{subtitle}</Text>}</View>
+        <View style={illustration ? s.spread : undefined}>
+          <View style={illustration ? { flex: 1 } : undefined}>
+            <Text accessibilityRole="header" style={s.title}>{title}</Text>{!!subtitle && <Text style={s.subtitle}>{subtitle}</Text>}
+          </View>
+          {illustration}
+        </View>
         {children}
       </View>
     </ScrollView>

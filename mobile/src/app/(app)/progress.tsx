@@ -4,6 +4,7 @@ import { useSession } from '../../lib/session';
 import { useResource } from '../../lib/resource';
 import { dateLabel, measure, message, today } from '../../lib/api';
 import ClientPicker from '../../components/ClientPicker';
+import { FeaturePortrait } from '../../components/FeatureArtwork';
 import ProgressChart, { type Checkin } from '../../components/ProgressChart';
 import { Button, Card, Choice, Copy, Empty, Field, Heading, Loading, Notice, Page, confirmAction, useTheme } from '../../components/ui';
 
@@ -78,7 +79,7 @@ function History({ id, own }: { id: string; own: boolean }) {
   </>;
 }
 export default function Progress() {
-  return <Page title="Evolução" subtitle="Histórico de peso e cintura">
+  return <Page title="Evolução" subtitle="Histórico de peso e cintura" illustration={<FeaturePortrait feature="progress" />}>
     <ClientPicker>{subject => <History key={subject.id} id={subject.id} own={subject.own} />}</ClientPicker>
   </Page>;
 }

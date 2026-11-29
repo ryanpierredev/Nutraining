@@ -6,18 +6,26 @@ import { useSession } from '../lib/session';
 import { useResource } from '../lib/resource';
 import { Button, Card, Copy, Field, Loading, Notice, useTheme } from './ui';
 
-type Workout = {
-  id: string;
-  title: string;
-  authorName: string;
-  notes: string;
-  isFixed: boolean;
-  items: { name: string; sets?: number; reps?: string; restSeconds?: number }[];
-};
-type Load = { itemIndex: number; day: string; weightKg: number };
+import type { Plan as Workout } from './PlanForm';
 
-function ExerciseLoads({ path, date, name, history, editable, onSave }: {
-  path: string; date: string; name: string; history: Load[]; editable: boolean; onSave: () => Promise<void>;
+type Load = { itemIndex?: number; itemKey?: number; day: string; weightKg: number };
+type RetiredExercise = { itemKey: number; name: string; loads: Load[] };
+
+function LoadHistory({ history }: { history: Load[] }) {
+  const { s } = useTheme();
+  const [showHistory, setShowHistory] = useState(false);
+  return <>
+    <Button title={showHistory ? 'Ocultar histórico de cargas' : 'Ver histórico de cargas'} icon="clock" secondary onPress={() => setShowHistory(value => !value)} />
+    {showHistory && <View style={s.divider}>
+      {history.length ? history.map(load => <View key={load.day} style={s.spread}>
+        <Text style={s.copy}>{dateLabel(load.day)}</Text><Text style={s.label}>{measure(load.weightKg)} kg</Text>
+      </View>) : <Copy>Nenhuma carga registrada para este exercício.</Copy>}
+    </View>}
+  </>;
+}
+
+function ExerciseLoads({ path, date, name, history, editable, itemKey, onSave }: {
+  path: string; date: string; name: string; history: Load[]; editable: boolean; itemKey: number; onSave: () => Promise<void>;
 }) {
   const { call } = useSession();
   const { s } = useTheme();
@@ -25,7 +33,6 @@ function ExerciseLoads({ path, date, name, history, editable, onSave }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [saved, setSaved] = useState(false);
-  const [showHistory, setShowHistory] = useState(false);
   const current = history.find(load => load.day === date);
   const last = history[0];
 
@@ -39,7 +46,7 @@ function ExerciseLoads({ path, date, name, history, editable, onSave }: {
     setBusy(true);
     setError('');
     try {
-      await call(path, { method: 'PUT', body: { day: date, weightKg } });
+      await call(path, { method: 'PUT', body: { day: date, weightKg, itemKey } });
       await onSave();
       setDraft(undefined);
       setSaved(true);
@@ -63,40 +70,43 @@ function ExerciseLoads({ path, date, name, history, editable, onSave }: {
       </View>
       <Notice>{error}</Notice>
     </>}
-    <Button title={showHistory ? 'Ocultar histórico de cargas' : 'Ver histórico de cargas'} icon="clock" secondary onPress={() => setShowHistory(value => !value)} />
-    {showHistory && <View style={s.divider}>
-      {history.length ? history.map(load => <View key={load.day} style={s.spread}>
-        <Text style={s.copy}>{dateLabel(load.day)}</Text><Text style={s.label}>{measure(load.weightKg)} kg</Text>
-      </View>) : <Copy>Nenhuma carga registrada para este exercício.</Copy>}
-    </View>}
+    <LoadHistory history={history} />
   </>;
 }
 
-function WorkoutDetails({ plan, date, canLog, children }: {
-  plan: Workout; date: string; canLog: boolean; children?: ReactNode;
+function WorkoutDetails({ plan, date, canLog, children, editAction }: {
+  plan: Workout; date: string; canLog: boolean; children?: ReactNode; editAction?: ReactNode;
 }) {
   const { s } = useTheme();
   const path = `app/plans/${plan.id}/exercise-loads`;
-  const resource = useResource<{ loads: Load[] }>(path);
+  const resource = useResource<{ loads: Load[]; retired?: RetiredExercise[] }>(path);
   return <>
+    {editAction}
     {plan.isFixed && <Text style={s.chipText}>TREINO FIXO</Text>}
     <Copy>Por {plan.authorName}</Copy>{!!plan.notes && <Copy>{plan.notes}</Copy>}
     {resource.loading && <Loading />}
     <Notice>{resource.error}</Notice>
     {!!resource.error && <Button title="Recarregar cargas" secondary onPress={() => void resource.reload()} />}
-    {plan.items.map((item, index) => <View key={index} style={s.divider}>
+    {plan.items.map((item, index) => <View key={item.itemKey ?? index} style={s.divider}>
       <Text style={s.label}>{index + 1}. {item.name}</Text>
       <Copy>{item.sets} séries · {item.reps} · descanso {item.restSeconds}s</Copy>
       {resource.data && <ExerciseLoads
-        key={date} name={item.name} date={date} path={`${path}/${index}`} editable={canLog}
-        history={resource.data.loads.filter(load => load.itemIndex === index)} onSave={resource.reload} />}
+        key={date} name={item.name} date={date} path={`${path}/${index}`} editable={canLog} itemKey={item.itemKey ?? index}
+        history={resource.data.loads.filter(load => (load.itemKey ?? load.itemIndex) === (item.itemKey ?? index))} onSave={resource.reload} />}
     </View>)}
+    {!!resource.data?.retired?.length && <View style={s.divider}>
+      <Text style={s.heading}>Histórico de exercícios removidos</Text>
+      {resource.data.retired.map(item => <View key={item.itemKey} style={s.divider}>
+        <Text style={s.label}>{item.name}</Text>
+        <LoadHistory history={item.loads} />
+      </View>)}
+    </View>}
     {children}
   </>;
 }
 
-export default function WorkoutSheet({ plan, date, canLog, children }: {
-  plan: Workout; date: string; canLog: boolean; children?: ReactNode;
+export default function WorkoutSheet({ plan, date, canLog, children, editAction }: {
+  plan: Workout; date: string; canLog: boolean; children?: ReactNode; editAction?: ReactNode;
 }) {
   const { s, colors } = useTheme();
   const [expanded, setExpanded] = useState(false);
@@ -106,6 +116,6 @@ export default function WorkoutSheet({ plan, date, canLog, children }: {
       <Text style={[s.heading, { flex: 1 }]}>{plan.title}</Text>
       <Feather name={expanded ? 'chevron-up' : 'chevron-down'} size={20} color={colors.green} />
     </Pressable>
-    {expanded && <WorkoutDetails plan={plan} date={date} canLog={canLog}>{children}</WorkoutDetails>}
+    {expanded && <WorkoutDetails key={plan.revision} plan={plan} date={date} canLog={canLog} editAction={editAction}>{children}</WorkoutDetails>}
   </Card>;
 }

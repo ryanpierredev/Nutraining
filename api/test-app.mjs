@@ -61,9 +61,9 @@ try {
   assert.equal((await saveLoad(student.token, 0, 22.5)).status, 200);
   assert.equal((await saveLoad(student.token, 1, 0)).status, 200);
   const history = [
-    { itemIndex: 0, day, weightKg: 22.5 },
-    { itemIndex: 0, day: previousDay, weightKg: 17.5 },
-    { itemIndex: 1, day, weightKg: 0 },
+    { itemIndex: 0, itemKey: 0, day, weightKg: 22.5 },
+    { itemIndex: 0, itemKey: 0, day: previousDay, weightKg: 17.5 },
+    { itemIndex: 1, itemKey: 1, day, weightKg: 0 },
   ];
   for (const reader of [student, trainer, admin]) {
     assert.deepEqual((await request(loadsPath, reader.token)).data.loads, history);
@@ -172,6 +172,63 @@ try {
   assert.equal((await request(`app/progress?userId=${admin.id}`, student.token)).status, 403);
   assert.equal((await request(`app/plans/${personalDiet.data.id}/fixed`, admin.token, { isFixed: false }, 'PUT')).status, 204);
   assert.deepEqual(await fixedFor(admin.token), []);
+
+  // The owner can still log activity, but cannot edit the assignment.
+  await request('app/connections', student.token, { code: trainer.professionalCode });
+  const editableWorkout = await request('app/plans', trainer.token, {
+    kind: 'workout', title: 'Treino para editar', userId: student.id,
+    items: [exercise, { ...exercise, name: 'Remada' }],
+  });
+  assert.equal(editableWorkout.status, 201);
+  const editPath = `app/plans/${editableWorkout.data.id}`;
+  for (const [itemIndex, weightKg] of [[0, 10], [1, 20]]) {
+    assert.equal((await request(`${editPath}/exercise-loads/${itemIndex}`, student.token, { day, weightKg }, 'PUT')).status, 200);
+  }
+  const workoutEdit = {
+    revision: 1, title: 'Treino atualizado', notes: 'Descanso de 90 segundos.',
+    items: [{ ...exercise, itemKey: 1, name: 'Remada', restSeconds: 90 }, { ...exercise, name: 'Elevação lateral' }],
+  };
+  assert.equal((await request(editPath, student.token, workoutEdit, 'PATCH')).status, 403);
+  assert.equal((await request(editPath, nutritionist.token, workoutEdit, 'PATCH')).status, 403);
+  const duplicate = { ...workoutEdit, items: [workoutEdit.items[0], workoutEdit.items[0]] };
+  assert.equal((await request(editPath, trainer.token, duplicate, 'PATCH')).status, 400);
+  assert.equal((await request(editPath, trainer.token, workoutEdit, 'PATCH')).status, 204);
+  assert.equal((await request(editPath, admin.token, workoutEdit, 'PATCH')).status, 409);
+  const editedWorkout = (await request(`app/plans?kind=workout&day=${day}`, student.token)).data.plans
+    .find(plan => plan.id === editableWorkout.data.id);
+  assert.equal(editedWorkout.revision, 2);
+  assert.equal(editedWorkout.title, workoutEdit.title);
+  assert.equal(editedWorkout.notes, workoutEdit.notes);
+  assert.deepEqual(editedWorkout.items.map(item => item.itemKey), [1, 2]);
+  const movedLoads = (await request(`${editPath}/exercise-loads`, student.token)).data;
+  assert.deepEqual(movedLoads.loads, [{ itemIndex: 0, itemKey: 1, day, weightKg: 20 }]);
+  assert.deepEqual(movedLoads.retired, [{ itemKey: 0, name: exercise.name, loads: [{ itemKey: 0, day, weightKg: 10 }] }]);
+  const recordMoved = itemKey => request(`${editPath}/exercise-loads/0`, student.token, { day, weightKg: 25, itemKey }, 'PUT');
+  assert.equal((await recordMoved()).status, 409);
+  assert.equal((await recordMoved(null)).status, 409);
+  assert.equal((await recordMoved(0)).status, 409);
+  assert.equal((await recordMoved(1)).status, 200);
+  await request(`app/connections/${trainer.id}`, student.token, undefined, 'DELETE');
+  assert.equal((await request(editPath, trainer.token, { ...workoutEdit, revision: 2, items: editedWorkout.items }, 'PATCH')).status, 403);
+
+  const editableDiet = await request('app/plans', nutritionist.token, {
+    kind: 'nutrition', userId: student.id, title: 'Dieta para editar', items: [meal, { ...meal, name: 'Almoço' }],
+  });
+  assert.equal(editableDiet.status, 201);
+  const dietPath = `app/plans/${editableDiet.data.id}`;
+  assert.equal((await request(`${dietPath}/log`, student.token, { day, itemIndex: 1, completed: true }, 'PUT')).status, 200);
+  const dietEdit = { revision: 1, title: 'Dieta atualizada', items: [{ ...meal, itemKey: 1, name: 'Almoço', time: '13:00' }] };
+  assert.equal((await request(dietPath, student.token, dietEdit, 'PATCH')).status, 403);
+  assert.equal((await request(dietPath, nutritionist.token, dietEdit, 'PATCH')).status, 204);
+  const afterDiet = (await request(`app/plans?kind=nutrition&day=${day}`, student.token)).data;
+  assert.deepEqual(afterDiet.logs.filter(log => log.planId === editableDiet.data.id), [{ planId: editableDiet.data.id, itemIndex: 0 }]);
+  assert.equal((await request(`${dietPath}/log`, student.token, { day, itemIndex: 0, itemKey: 0, completed: false }, 'PUT')).status, 409);
+  assert.equal((await request(`app/plans/${assigned.data.id}`, nutritionist.token,
+    { revision: 1, title: 'Plano de outro autor', items: [{ ...meal, itemKey: 0 }] }, 'PATCH')).status, 403);
+  assert.equal((await request(`app/plans/${assigned.data.id}`, admin.token,
+    { revision: 1, title: 'Dieta fixa revisada', items: [{ ...meal, itemKey: 0 }] }, 'PATCH')).status, 204);
+  assert.deepEqual(await fixedFor(student.token), [assigned.data.id]);
+  assert.equal((await request(`app/plans/${assigned.data.id}/log`, student.token, { day, itemIndex: 0, completed: true }, 'PUT')).status, 200);
   console.log('OK: vínculos, consentimento, isolamento, especialidades, planos, atividades, hidratação, evolução e administração.');
 } finally {
   // created_by deliberately has no cascade: remove only fixtures before removing accounts.

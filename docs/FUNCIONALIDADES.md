@@ -17,6 +17,8 @@ Cada sessão é encerrada após 15 minutos sem atividade. Ao voltar ao aplicativ
 
 ### Personal e nutricionista
 
+Use **Editar treino** na ficha ou **Editar dieta** no plano alimentar para alterar um plano que você criou. Cada profissional edita planos da própria especialidade. O administrador pode editar os dois tipos de plano. Alunos podem consultar as fichas e registrar sua rotina.
+
 Na tela de login, toque em **Cadastrar como profissional** e escolha **Personal** ou **Nutricionista**. Contas de aluno são criadas por profissionais ou administradores logados.
 
 Use **Ajustes → Cadastrar aluno** para criar uma conta. Compartilhe o código disponível em Perfil. Depois de o aluno se vincular, ele aparece no seletor de alunos.

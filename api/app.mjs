@@ -53,22 +53,42 @@ function planItems(value, type) {
   });
 }
 
-// Hold the recipient lock until both the previous and the new assignment are committed.
-async function writeFixedPlan(pool, userId, type, replace, write) {
+function itemWithKey(item, index) {
+  return { ...item, itemKey: item.itemKey ?? index };
+}
+function getItemKey(plan, index, expectedKey) {
+  const item = plan.items[index];
+  if (!item) fail('Item inválido.');
+  const key = item.itemKey ?? index;
+  // Legacy clients only know the position. Stop them from writing to a shifted item.
+  if (expectedKey === undefined ? (!plan.legacy_item_writes || index !== key) : expectedKey !== key) {
+    fail('A ficha foi atualizada. Abra o plano novamente na versão mais recente do app.', 409);
+  }
+  return key;
+}
+
+async function transact(pool, work) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    await client.query('SELECT id FROM public.nt_users WHERE id=$1 FOR UPDATE', [userId]);
-    if (replace) {
-      await client.query('UPDATE public.nt_plans SET is_fixed=false WHERE user_id=$1 AND kind=$2 AND is_fixed AND archived_at IS NULL', [userId, type]);
-    }
-    const result = await write(client);
+    const result = await work(client);
     await client.query('COMMIT');
     return result;
   } catch (error) {
     await client.query('ROLLBACK');
     throw error;
   } finally { client.release(); }
+}
+
+// Hold the recipient lock until both fixed-plan changes are committed.
+function writeFixedPlan(pool, userId, type, replace, write) {
+  return transact(pool, async client => {
+    await client.query('SELECT id FROM public.nt_users WHERE id=$1 FOR UPDATE', [userId]);
+    if (replace) {
+      await client.query('UPDATE public.nt_plans SET is_fixed=false WHERE user_id=$1 AND kind=$2 AND is_fixed AND archived_at IS NULL', [userId, type]);
+    }
+    return write(client);
+  });
 }
 
 export function createAppRouter(pool) {
@@ -79,19 +99,28 @@ export function createAppRouter(pool) {
     message: { error: 'Muitas solicitações. Aguarde um minuto.' } }));
 
   // A live relationship is required on every request, including old plans/check-ins.
-  async function subject(req, target, type) {
+  async function subject(req, target, type, database = pool) {
     const id = target ?? req.auth.user.id;
     if (!uuid(id)) fail('Usuário inválido.');
     if (id === req.auth.user.id) return id;
     const role = req.auth.user.role;
     if (role !== 'admin' && !['trainer', 'nutritionist'].includes(role)) fail('Acesso não permitido.', 403);
     if (role !== 'admin' && type && role !== (type === 'workout' ? 'trainer' : 'nutritionist')) fail('Esse plano pertence a outra especialidade.', 403);
-    const allowed = await pool.query(
+    const allowed = await database.query(
       `SELECT u.id FROM public.nt_users u WHERE u.id = $1 AND u.role = 'student'
        AND ($2 = 'admin' OR EXISTS (SELECT 1 FROM public.nt_connections c
          WHERE c.student_id = u.id AND c.professional_id = $3))`, [id, role, req.auth.user.id]);
     if (!allowed.rowCount) fail('Aluno não vinculado ou indisponível.', 403);
     return id;
+  }
+
+  // A log and edits to its plan serialize so a stale position cannot acquire another item's data.
+  async function lockOwnPlan(database, req) {
+    const { rows: [plan] } = await database.query(`
+      SELECT id, kind, items, legacy_item_writes FROM public.nt_plans
+      WHERE id=$1 AND user_id=$2 AND archived_at IS NULL FOR SHARE`, [req.params.id, req.auth.user.id]);
+    if (!plan) fail('Plano não encontrado.', 404);
+    return plan;
   }
 
   router.get('/connections', async (req, res) => {
@@ -129,14 +158,19 @@ export function createAppRouter(pool) {
     const selectedDay = day(req.query.day);
     const archived = type === 'workout' && req.query.archived === '1';
     const result = await pool.query(`SELECT p.id, p.user_id AS "userId", p.created_by AS "createdBy",
-      p.kind, p.title, p.notes, p.items, p.is_fixed AS "isFixed", u.name AS "authorName", p.created_at AS "createdAt"
+      p.kind, p.title, p.notes, p.items, p.revision, p.is_fixed AS "isFixed", u.name AS "authorName", p.created_at AS "createdAt"
       FROM public.nt_plans p JOIN public.nt_users u ON u.id=p.created_by
       WHERE p.user_id=$1 AND p.kind=$2 AND (p.archived_at IS NOT NULL)=$3
       ORDER BY p.is_fixed DESC, p.created_at DESC, p.id DESC`, [id, type, archived]);
-    if (archived) return res.json({ plans: result.rows, logs: [] });
-    const logs = await pool.query(`SELECT l.plan_id AS "planId", l.item_index AS "itemIndex" FROM public.nt_plan_logs l
+    const plans = result.rows.map(plan => ({ ...plan, items: plan.items.map(itemWithKey) }));
+    if (archived) return res.json({ plans, logs: [] });
+    const logs = await pool.query(`SELECT l.plan_id AS "planId", l.item_index AS "itemKey" FROM public.nt_plan_logs l
       JOIN public.nt_plans p ON p.id=l.plan_id WHERE l.user_id=$1 AND l.day=$2 AND p.kind=$3 AND p.archived_at IS NULL`, [id, selectedDay, type]);
-    res.json({ plans: result.rows, logs: logs.rows });
+    const positions = new Map(plans.map(plan => [plan.id, new Map(plan.items.map((item, index) => [item.itemKey, index]))]));
+    res.json({ plans, logs: logs.rows.flatMap(({ planId, itemKey }) => {
+      const itemIndex = itemKey === -1 && positions.has(planId) ? -1 : positions.get(planId)?.get(itemKey);
+      return itemIndex === undefined ? [] : [{ planId, itemIndex }];
+    }) });
   });
   router.post('/plans', async (req, res) => {
     const body = req.body || {};
@@ -153,6 +187,43 @@ export function createAppRouter(pool) {
       VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`, [id, req.auth.user.id, type, title, notes, JSON.stringify(items), fixed]);
     const result = fixed ? await writeFixedPlan(pool, id, type, true, insert) : await insert(pool);
     res.status(201).json({ id: result.rows[0].id });
+  });
+  router.patch('/plans/:id', async (req, res) => {
+    const { id: authorId, role } = req.auth.user;
+    requirePlanAuthor(role);
+    if (!uuid(req.params.id)) fail('Plano inválido.');
+    const body = req.body ?? {};
+    if (!Number.isInteger(body.revision) || body.revision < 1) fail('Versão do plano inválida.');
+
+    await transact(pool, async database => {
+      const { rows: [plan] } = await database.query(`
+        SELECT id, user_id, created_by, kind, revision, items, retired_items, legacy_item_writes
+        FROM public.nt_plans WHERE id=$1 AND archived_at IS NULL FOR UPDATE`, [req.params.id]);
+      if (!plan) fail('Plano não encontrado.', 404);
+      requirePlanAuthor(role, plan.kind);
+      await subject(req, plan.user_id, plan.kind, database);
+      if (plan.created_by !== authorId && role !== 'admin') fail('Somente o autor ou administrador pode editar este plano.', 403);
+      if (body.revision !== plan.revision) fail('Este plano já foi alterado. Abra a edição novamente para ver a versão atual.', 409);
+
+      const title = text(body.title, 100, true);
+      const notes = text(body.notes, 2000);
+      const validated = planItems(body.items, plan.kind);
+      const previous = plan.items.map(itemWithKey);
+      const remaining = new Map(previous.map(item => [item.itemKey, item]));
+      let nextKey = [...previous, ...plan.retired_items].reduce((max, item) => Math.max(max, item.itemKey), -1) + 1;
+      const items = validated.map((item, index) => {
+        const { itemKey } = body.items[index];
+        if (itemKey === undefined) return { ...item, itemKey: nextKey++ };
+        if (!remaining.delete(itemKey)) fail('Item repetido ou indisponível.');
+        return { ...item, itemKey };
+      });
+      const legacyItemWrites = plan.legacy_item_writes && items.every((item, index) => item.itemKey === index);
+      await database.query(`
+        UPDATE public.nt_plans SET title=$2, notes=$3, items=$4, revision=revision+1,
+          retired_items=retired_items || $5::jsonb, legacy_item_writes=$6
+        WHERE id=$1`, [plan.id, title, notes, JSON.stringify(items), JSON.stringify([...remaining.values()]), legacyItemWrites]);
+    });
+    res.status(204).end();
   });
   router.put('/plans/:id/fixed', async (req, res) => {
     if (req.auth.user.role !== 'admin') fail('Somente o administrador pode fixar planos.', 403);
@@ -187,32 +258,43 @@ export function createAppRouter(pool) {
     const index = req.body?.itemIndex;
     const completed = req.body?.completed;
     if (!Number.isInteger(index) || typeof completed !== 'boolean') fail('Registro inválido.');
-    const found = await pool.query('SELECT * FROM public.nt_plans WHERE id=$1 AND user_id=$2 AND archived_at IS NULL', [req.params.id, req.auth.user.id]);
-    const plan = found.rows[0];
-    if (!plan) fail('Plano não encontrado.', 404);
-    if ((plan.kind === 'workout' && index !== -1) || (plan.kind === 'nutrition' && (index < 0 || index >= plan.items.length))) fail('Item inválido.');
-    if (completed) {
-      await pool.query(`INSERT INTO public.nt_plan_logs(plan_id,user_id,day,item_index) VALUES ($1,$2,$3,$4)
-        ON CONFLICT DO NOTHING`, [plan.id, req.auth.user.id, selectedDay, index]);
-    } else {
-      await pool.query('DELETE FROM public.nt_plan_logs WHERE plan_id=$1 AND user_id=$2 AND day=$3 AND item_index=$4', [plan.id, req.auth.user.id, selectedDay, index]);
-    }
+    await transact(pool, async database => {
+      const plan = await lockOwnPlan(database, req);
+      if ((plan.kind === 'workout' && index !== -1) || (plan.kind === 'nutrition' && index < 0)) fail('Item inválido.');
+      const key = plan.kind === 'workout' ? -1 : getItemKey(plan, index, req.body?.itemKey);
+      const values = [plan.id, req.auth.user.id, selectedDay, key];
+      if (completed) {
+        await database.query(`INSERT INTO public.nt_plan_logs(plan_id,user_id,day,item_index) VALUES ($1,$2,$3,$4)
+          ON CONFLICT DO NOTHING`, values);
+      } else {
+        await database.query('DELETE FROM public.nt_plan_logs WHERE plan_id=$1 AND user_id=$2 AND day=$3 AND item_index=$4', values);
+      }
+    });
     res.json({ completed });
   });
 
   router.get('/plans/:id/exercise-loads', async (req, res) => {
     if (!uuid(req.params.id)) fail('Treino inválido.');
-    const { rows: [plan] } = await pool.query("SELECT user_id FROM public.nt_plans WHERE id=$1 AND kind='workout'", [req.params.id]);
+    const { rows: [plan] } = await pool.query("SELECT user_id, items, retired_items FROM public.nt_plans WHERE id=$1 AND kind='workout'", [req.params.id]);
     if (!plan) fail('Treino não encontrado.', 404);
     await subject(req, plan.user_id, 'workout');
     const result = await pool.query(`
-      SELECT item_index AS "itemIndex", day::text, weight_kg::float AS "weightKg"
+      SELECT item_index AS "itemKey", day::text, weight_kg::float AS "weightKg"
       FROM (
         SELECT item_index, day, weight_kg, row_number() OVER (PARTITION BY item_index ORDER BY day DESC) AS position
         FROM public.nt_exercise_loads WHERE plan_id=$1
       ) recent
       WHERE position <= 30 ORDER BY item_index, day DESC`, [req.params.id]);
-    res.json({ loads: result.rows });
+    const byItem = new Map();
+    for (const load of result.rows) {
+      if (!byItem.has(load.itemKey)) byItem.set(load.itemKey, []);
+      byItem.get(load.itemKey).push(load);
+    }
+    const loads = plan.items.flatMap((item, itemIndex) =>
+      (byItem.get(item.itemKey ?? itemIndex) ?? []).map(load => ({ ...load, itemIndex })));
+    const retired = plan.retired_items.filter(item => byItem.has(item.itemKey))
+      .map(({ itemKey, name }) => ({ itemKey, name, loads: byItem.get(itemKey) }));
+    res.json({ loads, retired });
   });
   router.put('/plans/:id/exercise-loads/:index', async (req, res) => {
     if (!uuid(req.params.id)) fail('Treino inválido.');
@@ -223,20 +305,18 @@ export function createAppRouter(pool) {
     if (typeof weight !== 'number' || !Number.isFinite(weight) || weight < 0 || weight > 1000) {
       fail('Informe uma carga de 0 a 1.000 kg.');
     }
-    const { rows: [plan] } = await pool.query(`
-      SELECT jsonb_array_length(items) AS length FROM public.nt_plans
-      WHERE id=$1 AND user_id=$2 AND kind='workout' AND archived_at IS NULL`, [req.params.id, req.auth.user.id]);
-    if (!plan) fail('Treino não encontrado.', 404);
-    if (index >= plan.length) fail('Exercício inválido.');
-    const { rows: [load] } = await pool.query(`
-      INSERT INTO public.nt_exercise_loads (plan_id,item_index,day,weight_kg)
-      SELECT id,$2,$3,$4 FROM public.nt_plans
-      WHERE id=$1 AND archived_at IS NULL FOR SHARE
-      ON CONFLICT (plan_id,item_index,day) DO UPDATE SET weight_kg=EXCLUDED.weight_kg
-      RETURNING item_index AS "itemIndex", day::text, weight_kg::float AS "weightKg"`,
-    [req.params.id, index, selectedDay, weight]);
-    if (!load) fail('Treino não encontrado.', 404);
-    res.json(load);
+    const load = await transact(pool, async database => {
+      const plan = await lockOwnPlan(database, req);
+      if (plan.kind !== 'workout') fail('Treino não encontrado.', 404);
+      const key = getItemKey(plan, index, req.body?.itemKey);
+      const result = await database.query(`
+        INSERT INTO public.nt_exercise_loads (plan_id,item_index,day,weight_kg) VALUES ($1,$2,$3,$4)
+        ON CONFLICT (plan_id,item_index,day) DO UPDATE SET weight_kg=EXCLUDED.weight_kg
+        RETURNING item_index AS "itemKey", day::text, weight_kg::float AS "weightKg"`,
+      [plan.id, key, selectedDay, weight]);
+      return result.rows[0];
+    });
+    res.json({ ...load, itemIndex: index });
   });
 
   router.get('/progress', async (req, res) => {
