@@ -9,7 +9,7 @@ Cada sessão é encerrada após 15 minutos sem atividade. Ao voltar ao aplicativ
 ### Aluno
 
 - Consulte os treinos e as dietas cadastrados por personal, nutricionista ou administrador.
-- Em **Treino**, toque no título para abrir a ficha. Registre a carga em kg de cada exercício. Salvar novamente corrige a carga do dia, e **Ver histórico de cargas** mostra os últimos 30 registros do exercício. As cargas continuam disponíveis em **Ver treinos arquivados**.
+- Em **Treino**, toque no título para abrir a ficha. Em cada exercício, registre a carga em kg, as repetições feitas ou os dois. Salvar novamente corrige o registro do dia, e **Ver histórico do exercício** mostra os últimos 30 registros. O histórico também fica disponível em **Ver treinos arquivados**.
 - Marque/desmarque treinos e refeições realizados hoje. Repetir a marcação não duplica o registro.
 - Registre água em incrementos de 250 ml; é possível desfazer. O registro é diário, sem meta médica automática.
 - Registre peso, cintura opcional e observações por data. Um novo envio no mesmo dia corrige o registro. A tela mostra até 90 registros e permite filtrar os últimos 30 ou 90 dias. O gráfico alterna entre peso e cintura e mostra a variação no período.

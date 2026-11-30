@@ -68,6 +68,22 @@ try {
   for (const reader of [student, trainer, admin]) {
     assert.deepEqual((await request(loadsPath, reader.token)).data.loads, history);
   }
+  const saveRepetitions = (token, index, repetitions) =>
+    request(`${loadsPath}/${index}`, token, { day, repetitions }, 'PUT');
+  assert.equal((await saveRepetitions(trainer.token, 0, 12)).status, 404);
+  for (const invalid of [0, -1, 1.5, 10000, '12', null]) {
+    assert.equal((await saveRepetitions(student.token, 0, invalid)).status, 400);
+  }
+  assert.equal((await saveRepetitions(student.token, 0, 12)).data.weightKg, 22.5);
+  assert.equal((await saveLoad(student.token, 0, 22.5)).data.repetitions, 12);
+  assert.equal((await request(`${loadsPath}/1`, student.token, { day, weightKg: null, repetitions: 1 }, 'PUT')).status, 200);
+  const withRepetitions = [
+    { ...history[0], repetitions: 12 },
+    { ...history[1], repetitions: null },
+    { ...history[2], weightKg: null, repetitions: 1 },
+  ];
+  assert.deepEqual((await request(`${loadsPath}?includeRepetitions=1`, trainer.token)).data.loads, withRepetitions);
+  assert.deepEqual((await request(loadsPath, student.token)).data.loads, history.slice(0, 2));
   assert.equal((await request(loadsPath, other.token)).status, 403);
   assert.equal((await request(loadsPath, nutritionist.token)).status, 403);
   assert.equal((await request('app/plans', trainer.token, { kind: 'nutrition', userId: student.id, title: 'Plano inválido', items: [meal] })).status, 403);
@@ -131,7 +147,7 @@ try {
   assert.equal((await request(`app/plans?kind=workout&day=${day}`, student.token)).data.plans.length, 1);
   assert.equal((await request(`app/plans/${workout.data.id}`, admin.token, undefined, 'DELETE')).status, 204);
   assert.equal((await saveLoad(student.token, 0, 30)).status, 404);
-  assert.deepEqual((await request(loadsPath, student.token)).data.loads, history);
+  assert.deepEqual((await request(`${loadsPath}?includeRepetitions=1`, student.token)).data.loads, withRepetitions);
   const archivedWorkouts = await request(`app/plans?kind=workout&day=${day}&archived=1`, student.token);
   assert.ok(archivedWorkouts.data.plans.some(plan => plan.id === workout.data.id));
   assert.equal((await request(`app/progress/${day}`, student.token, undefined, 'DELETE')).status, 204);
@@ -181,8 +197,8 @@ try {
   });
   assert.equal(editableWorkout.status, 201);
   const editPath = `app/plans/${editableWorkout.data.id}`;
-  for (const [itemIndex, weightKg] of [[0, 10], [1, 20]]) {
-    assert.equal((await request(`${editPath}/exercise-loads/${itemIndex}`, student.token, { day, weightKg }, 'PUT')).status, 200);
+  for (const [itemIndex, weightKg, repetitions] of [[0, 10, 12], [1, 20, 8]]) {
+    assert.equal((await request(`${editPath}/exercise-loads/${itemIndex}`, student.token, { day, weightKg, repetitions }, 'PUT')).status, 200);
   }
   const workoutEdit = {
     revision: 1, title: 'Treino atualizado', notes: 'Descanso de 90 segundos.',
@@ -200,9 +216,9 @@ try {
   assert.equal(editedWorkout.title, workoutEdit.title);
   assert.equal(editedWorkout.notes, workoutEdit.notes);
   assert.deepEqual(editedWorkout.items.map(item => item.itemKey), [1, 2]);
-  const movedLoads = (await request(`${editPath}/exercise-loads`, student.token)).data;
-  assert.deepEqual(movedLoads.loads, [{ itemIndex: 0, itemKey: 1, day, weightKg: 20 }]);
-  assert.deepEqual(movedLoads.retired, [{ itemKey: 0, name: exercise.name, loads: [{ itemKey: 0, day, weightKg: 10 }] }]);
+  const movedLoads = (await request(`${editPath}/exercise-loads?includeRepetitions=1`, student.token)).data;
+  assert.deepEqual(movedLoads.loads, [{ itemIndex: 0, itemKey: 1, day, weightKg: 20, repetitions: 8 }]);
+  assert.deepEqual(movedLoads.retired, [{ itemKey: 0, name: exercise.name, loads: [{ itemKey: 0, day, weightKg: 10, repetitions: 12 }] }]);
   const recordMoved = itemKey => request(`${editPath}/exercise-loads/0`, student.token, { day, weightKg: 25, itemKey }, 'PUT');
   assert.equal((await recordMoved()).status, 409);
   assert.equal((await recordMoved(null)).status, 409);

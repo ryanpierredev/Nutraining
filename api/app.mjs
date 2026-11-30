@@ -278,17 +278,19 @@ export function createAppRouter(pool) {
     const { rows: [plan] } = await pool.query("SELECT user_id, items, retired_items FROM public.nt_plans WHERE id=$1 AND kind='workout'", [req.params.id]);
     if (!plan) fail('Treino não encontrado.', 404);
     await subject(req, plan.user_id, 'workout');
+    // Older APKs only display weight and expect a number for every entry.
+    const includeRepetitions = req.query.includeRepetitions === '1';
     const result = await pool.query(`
-      SELECT item_index AS "itemKey", day::text, weight_kg::float AS "weightKg"
+      SELECT item_index AS "itemKey", day::text, weight_kg::float AS "weightKg", repetitions
       FROM (
-        SELECT item_index, day, weight_kg, row_number() OVER (PARTITION BY item_index ORDER BY day DESC) AS position
-        FROM public.nt_exercise_loads WHERE plan_id=$1
+        SELECT item_index, day, weight_kg, repetitions, row_number() OVER (PARTITION BY item_index ORDER BY day DESC) AS position
+        FROM public.nt_exercise_loads WHERE plan_id=$1 AND ($2::boolean OR weight_kg IS NOT NULL)
       ) recent
-      WHERE position <= 30 ORDER BY item_index, day DESC`, [req.params.id]);
+      WHERE position <= 30 ORDER BY item_index, day DESC`, [req.params.id, includeRepetitions]);
     const byItem = new Map();
-    for (const load of result.rows) {
+    for (const { repetitions, ...load } of result.rows) {
       if (!byItem.has(load.itemKey)) byItem.set(load.itemKey, []);
-      byItem.get(load.itemKey).push(load);
+      byItem.get(load.itemKey).push(includeRepetitions ? { ...load, repetitions } : load);
     }
     const loads = plan.items.flatMap((item, itemIndex) =>
       (byItem.get(item.itemKey ?? itemIndex) ?? []).map(load => ({ ...load, itemIndex })));
@@ -300,20 +302,26 @@ export function createAppRouter(pool) {
     if (!uuid(req.params.id)) fail('Treino inválido.');
     const index = Number(req.params.index);
     const selectedDay = logDay(req.body?.day);
-    const weight = req.body?.weightKg;
+    const { weightKg, repetitions } = req.body ?? {};
     if (!/^\d{1,2}$/.test(req.params.index) || index >= 30) fail('Exercício inválido.');
-    if (typeof weight !== 'number' || !Number.isFinite(weight) || weight < 0 || weight > 1000) {
+    if (weightKg != null && (!Number.isFinite(weightKg) || weightKg < 0 || weightKg > 1000)) {
       fail('Informe uma carga de 0 a 1.000 kg.');
     }
+    if (repetitions != null && (!Number.isInteger(repetitions) || repetitions < 1 || repetitions > 9999)) {
+      fail('Informe um número inteiro de repetições de 1 a 9.999.');
+    }
+    if (weightKg == null && repetitions == null) fail('Informe a carga ou as repetições feitas.');
     const load = await transact(pool, async database => {
       const plan = await lockOwnPlan(database, req);
       if (plan.kind !== 'workout') fail('Treino não encontrado.', 404);
       const key = getItemKey(plan, index, req.body?.itemKey);
       const result = await database.query(`
-        INSERT INTO public.nt_exercise_loads (plan_id,item_index,day,weight_kg) VALUES ($1,$2,$3,$4)
-        ON CONFLICT (plan_id,item_index,day) DO UPDATE SET weight_kg=EXCLUDED.weight_kg
-        RETURNING item_index AS "itemKey", day::text, weight_kg::float AS "weightKg"`,
-      [plan.id, key, selectedDay, weight]);
+        INSERT INTO public.nt_exercise_loads AS current_entry (plan_id,item_index,day,weight_kg,repetitions) VALUES ($1,$2,$3,$4,$5)
+        ON CONFLICT (plan_id,item_index,day) DO UPDATE SET
+          weight_kg=CASE WHEN $6 THEN EXCLUDED.weight_kg ELSE current_entry.weight_kg END,
+          repetitions=CASE WHEN $7 THEN EXCLUDED.repetitions ELSE current_entry.repetitions END
+        RETURNING item_index AS "itemKey", day::text, weight_kg::float AS "weightKg", repetitions`,
+      [plan.id, key, selectedDay, weightKg ?? null, repetitions ?? null, weightKg !== undefined, repetitions !== undefined]);
       return result.rows[0];
     });
     res.json({ ...load, itemIndex: index });
